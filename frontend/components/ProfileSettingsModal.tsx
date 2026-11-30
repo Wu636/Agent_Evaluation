@@ -63,6 +63,13 @@ export function ProfileSettingsModal({ isOpen, onClose }: ProfileSettingsModalPr
             }
 
             setSuccess(true);
+            if (user) {
+                try {
+                    sessionStorage.setItem(`profile-name:${user.id}`, name.trim());
+                } catch {
+                    // ignore
+                }
+            }
             setTimeout(() => {
                 onClose();
                 // 刷新页面以更新所有显示的名字

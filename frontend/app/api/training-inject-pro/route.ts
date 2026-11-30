@@ -16,6 +16,7 @@ import { imagePreparationScope } from "@/lib/training-injector/image-preparation
 import { encodePromptRoleTags } from "@/lib/training-injector-pro/prompt-role-tags";
 import { generateAndSyncDigitalHumanAvatar } from "@/lib/training-injector/api";
 import type { PolymasCredentials } from "@/lib/training-injector/types";
+import { canUseServerLlmFallback } from "@/lib/server-llm-fallback";
 import {
   getDigitalHumanAgeGroupLabel,
   getDigitalHumanGenderLabel,
@@ -1337,13 +1338,15 @@ function buildProImagePayload(model: string, prompt: string) {
 async function requestOpenAICompatibleImage(
   model: string,
   prompt: string,
+  apiKey: string,
 ): Promise<{ image: UploadedImage | null; endpointClosed: boolean }> {
+  if (!apiKey) return { image: null, endpointClosed: false };
   try {
     const response = await fetch(POLYMAS_COMPAT_IMAGE_ENDPOINT, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${POLYMAS_IMAGE_FALLBACK_API_KEY}`,
+        Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify(buildProImagePayload(model, prompt)),
       signal: AbortSignal.timeout(120_000),
@@ -1380,14 +1383,15 @@ async function requestOpenAICompatibleImage(
 async function generateOpenAICompatibleImage(
   model: string,
   prompt: string,
+  apiKey: string,
 ): Promise<UploadedImage | null> {
-  if (!POLYMAS_IMAGE_FALLBACK_API_KEY) return null;
-  const first = await requestOpenAICompatibleImage(model, prompt);
+  if (!apiKey) return null;
+  const first = await requestOpenAICompatibleImage(model, prompt, apiKey);
   if (first.image || !first.endpointClosed || model === "gpt-image-2") {
     return first.image;
   }
   console.warn(`[pro-image] ${model} 平台端点不可用，改用 gpt-image-2 重试`);
-  return (await requestOpenAICompatibleImage("gpt-image-2", prompt)).image;
+  return (await requestOpenAICompatibleImage("gpt-image-2", prompt, apiKey)).image;
 }
 
 async function uploadImageFromUrl(
@@ -1457,6 +1461,7 @@ async function generateAndUploadImage(
   },
   providerMode: ImageProviderMode,
   imageModel: string,
+  apiKey: string,
 ): Promise<UploadedImage | null> {
   if (providerMode === "cloudapi" || providerMode !== "openai") {
     const cloudImage = await generateCloudapiImage(cookie, params);
@@ -1472,6 +1477,7 @@ async function generateAndUploadImage(
   const generated = await generateOpenAICompatibleImage(
     imageModel || DEFAULT_IMAGE_MODEL,
     prompt,
+    apiKey,
   );
   if (!generated?.fileUrl) return null;
   // Never bind/cache a generator URL when the platform upload failed.
@@ -1699,6 +1705,9 @@ export async function POST(request: NextRequest) {
   const deriveAuth = authMode !== "cookie";
   const mode: InjectMode = body.mode || "fresh";
   const options = buildOptions(body);
+  // 服务端兜底 key 只发给公司邮箱登录用户，其余用户不提供兜底生图凭据。
+  const allowServerFallback = await canUseServerLlmFallback(request);
+  const serverImageKey = allowServerFallback ? POLYMAS_IMAGE_FALLBACK_API_KEY : "";
 
   if (!targetUrl || !cookie) {
     return new Response(
@@ -1835,21 +1844,21 @@ export async function POST(request: NextRequest) {
         const retained = imageStrategy === "regenerate" ? new Map<string, string>()
           : retainedProImages(taskDetail, await api.listSteps(), stages);
         const imagePlan = { global: globalConfig, stages, options, strategy: imageStrategy, retained };
-        if (options.imageProviderMode === "openai" && !POLYMAS_IMAGE_FALLBACK_API_KEY &&
+        if (options.imageProviderMode === "openai" && !serverImageKey &&
             buildProImageJobs(imagePlan, async () => null).length > 0) {
-          throw new Error("未配置 Pro OpenAI 兼容图片服务凭据，请配置 POLYMAS_IMAGE_FALLBACK_API_KEY");
+          throw new Error("未配置 Pro OpenAI 兼容图片服务凭据：请使用公司邮箱登录，或配置 POLYMAS_IMAGE_FALLBACK_API_KEY");
         }
         sendEvent({ type: "progress", phase: "images", message: `图片策略 ${imageStrategy}，保留 ${retained.size} 个已知素材引用（不含附件）` });
         imagePreparation = prepareProImages(
           imagePlan,
           async params => {
-            const image = await generateAndUploadImage(cookie, params, options.imageProviderMode, options.imageModel);
+            const image = await generateAndUploadImage(cookie, params, options.imageProviderMode, options.imageModel, serverImageKey);
             return image?.fileId && image.fileUrl ? { fileId: image.fileId, fileUrl: image.fileUrl } : null;
           },
           {
             scope: imagePreparationScope({ userId: userNid, courseId: target.courseId,
               taskId: trainTaskId, apiOrigin: `${CLOUDAPI_BASE_URL}|${POLYMAS_COMPAT_IMAGE_ENDPOINT}`, authorization, cookie,
-              generationKey: POLYMAS_IMAGE_FALLBACK_API_KEY }),
+              generationKey: serverImageKey }),
             concurrency: imageConcurrency, cacheMode: body.imageCacheMode || "reuse",
             refreshIds: body.imageRefreshIds,
             onResult: result => sendEvent({ type: "progress", phase: "images",
@@ -2245,6 +2254,7 @@ export async function POST(request: NextRequest) {
                   imageModel: options.imageModel,
                   imageProviderPriority: ["openai"],
                   userNid: userNid || undefined,
+                  allowServerFallback,
                 },
                 avatarCredentials,
               );

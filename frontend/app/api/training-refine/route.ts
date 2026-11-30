@@ -38,6 +38,7 @@ import type {
   TrainingRefineLlmSettings,
 } from "@/lib/training-refiner/types";
 import { refinementImageContextKey } from "@/lib/training-refiner/types";
+import { canUseServerLlmFallback } from "@/lib/server-llm-fallback";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -178,6 +179,7 @@ function requireImageOptions(body: RequestBody): TrainingRefineImageOptions {
 async function generateRefinementImage(
   body: RequestBody,
   credentials: PolymasCredentials,
+  allowServerFallback: boolean,
 ): Promise<TrainingRefineApiResponse> {
   const plan = body.plan;
   if (!plan || typeof plan !== "object") {
@@ -217,6 +219,7 @@ async function generateRefinementImage(
         imageModel,
         imageProviderPriority: "openai",
         throwOnError: true,
+        allowServerFallback,
       },
       credentials,
     );
@@ -266,6 +269,7 @@ async function generateRefinementImage(
       imageModel,
       imageProviderPriority: "openai",
       throwOnError: true,
+      allowServerFallback,
     },
     credentials,
   );
@@ -755,7 +759,13 @@ export async function POST(request: NextRequest) {
       credentials.apiOrigin = source.apiOrigin;
     }
     if (action === "generate-image") {
-      return NextResponse.json(await generateRefinementImage(body, credentials));
+      return NextResponse.json(
+        await generateRefinementImage(
+          body,
+          credentials,
+          await canUseServerLlmFallback(request),
+        ),
+      );
     }
     const sourceGraph = await fetchSourceGraph(source, credentials);
 

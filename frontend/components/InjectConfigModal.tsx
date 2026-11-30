@@ -61,6 +61,10 @@ async function callRegenerateWithImageRetry(
             await call(priority ? { ...payload, imageProviderPriority: priority } : payload);
             return true;
         } catch (error) {
+            if ((error as { nonRetryable?: boolean } | null)?.nonRetryable) {
+                console.warn("[InjectModal] 鉴权失败，跳过重试:", payload.targetType, payload.stepId, error);
+                return false;
+            }
             if (attempt >= IMAGE_REGEN_RETRY_DELAYS_MS.length) {
                 console.warn("[InjectModal] 图片补全重试后仍失败:", payload.targetType, payload.stepId, error);
                 return false;
@@ -995,7 +999,9 @@ export function InjectConfigModal({
                 }
 
                 if (!response.ok || !data.success) {
-                    throw new Error(data.error || `请求失败: ${response.status} ${response.statusText}`);
+                    const error = new Error(data.error || `请求失败: ${response.status} ${response.statusText}`) as Error & { nonRetryable?: boolean };
+                    if (data.retryable === false) error.nonRetryable = true;
+                    throw error;
                 }
                 return data;
             };
@@ -1023,6 +1029,10 @@ export function InjectConfigModal({
                     });
                     return true;
                 } catch (firstErr) {
+                    if ((firstErr as { nonRetryable?: boolean } | null)?.nonRetryable) {
+                        console.warn("[InjectModal] 封面鉴权失败，跳过切换提供方重试:", firstErr);
+                        return false;
+                    }
                     if (effectiveSwitchedImageProviderPriority === effectiveImageProviderPriority) {
                         console.warn("[InjectModal] 重生封面失败，当前执行计划已禁用 cloudapi 回退:", firstErr);
                         return false;
@@ -1408,7 +1418,9 @@ export function InjectConfigModal({
                         regenData = { success: false, error: regenText || "图片补全失败" };
                     }
                     if (!regenResponse.ok || !regenData.success) {
-                        throw new Error(regenData.error || `图片补全请求失败: ${regenResponse.status} ${regenResponse.statusText}`);
+                        const error = new Error(regenData.error || `图片补全请求失败: ${regenResponse.status} ${regenResponse.statusText}`) as Error & { nonRetryable?: boolean };
+                        if (regenData.retryable === false) error.nonRetryable = true;
+                        throw error;
                     }
                     return regenData;
                 };

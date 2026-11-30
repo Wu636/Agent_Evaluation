@@ -4,6 +4,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { resolveLlmApiKey } from "@/lib/server-llm-fallback";
 import { evaluate } from "@/lib/llm/evaluator";
 import { saveEvaluation } from "@/lib/history-manager";
 import { parseTxtDialogue } from "@/lib/txt-converter";
@@ -76,7 +77,7 @@ export async function POST(request: NextRequest) {
 
     // 构建配置
     const apiConfig = {
-      apiKey: apiKey || process.env.LLM_API_KEY || "",
+      apiKey: await resolveLlmApiKey(apiKey, request),
       baseUrl: apiUrl || process.env.LLM_BASE_URL || "",
       model: model || process.env.LLM_MODEL || "deepseek-v4.1-flash-1017",
     };

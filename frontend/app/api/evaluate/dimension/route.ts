@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { resolveLlmApiKey } from "@/lib/server-llm-fallback";
 import { DIMENSIONS, MODEL_NAME_MAPPING } from "@/lib/config";
 import { buildSubDimensionPrompt } from "@/lib/llm/prompts";
 import { formatDialogueForLLM, parseLLMResponse, callLLMStream } from "@/lib/llm/utils";
@@ -31,7 +32,7 @@ export async function POST(request: NextRequest) {
 
         // 构建 LLM 配置
         const apiConfig: ApiConfig & { model: string } = {
-            apiKey: clientApiConfig?.apiKey || process.env.LLM_API_KEY || "",
+            apiKey: await resolveLlmApiKey(clientApiConfig?.apiKey, request),
             baseUrl: clientApiConfig?.baseUrl || process.env.LLM_BASE_URL || "",
             model: MODEL_NAME_MAPPING[clientApiConfig?.model || ""] || clientApiConfig?.model || process.env.LLM_MODEL || "deepseek-v4.1-flash-1017",
         };

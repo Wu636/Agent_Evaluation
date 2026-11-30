@@ -5,6 +5,7 @@
  */
 
 import { NextRequest } from "next/server";
+import { resolveLlmApiKey } from "@/lib/server-llm-fallback";
 import { MODEL_NAME_MAPPING } from "@/lib/config";
 import { ApiConfig } from "@/lib/llm/types";
 import { callLLMStream } from "@/lib/llm/utils";
@@ -120,7 +121,7 @@ export async function POST(request: NextRequest) {
           apiUrl ||
           process.env.LLM_BASE_URL ||
           "https://llm-service.polymas.com/api/openai/v1/chat/completions";
-        const finalApiKey = apiKey || process.env.LLM_API_KEY || "";
+        const finalApiKey = await resolveLlmApiKey(apiKey, request);
         const finalModel =
           MODEL_NAME_MAPPING[model] ||
           model ||

@@ -5,6 +5,7 @@ import { parseTrainingType, withOralTrainingContext, type TrainingType } from "@
  */
 
 import { NextRequest } from "next/server";
+import { resolveLlmApiKey } from "@/lib/server-llm-fallback";
 import { MODEL_NAME_MAPPING } from "@/lib/config";
 import { ApiConfig } from "@/lib/llm/types";
 import { LlmHttpError, LlmOutputError } from "@/lib/llm/error-utils";
@@ -223,7 +224,7 @@ export async function POST(request: NextRequest) {
 
                 // 构建配置
                 const apiConfig: ApiConfig & { model: string } = {
-                    apiKey: apiKey || process.env.LLM_API_KEY || "",
+                    apiKey: await resolveLlmApiKey(apiKey, request),
                     baseUrl: apiUrl || process.env.LLM_BASE_URL || "",
                     model: MODEL_NAME_MAPPING[model || ""] || model || process.env.LLM_MODEL || "deepseek-v4.1-flash-1017",
                 };

@@ -5,6 +5,7 @@ import {
     editScriptStep,
     generateBackgroundImage,
     generateCourseCoverImageSource,
+    ImageAuthError,
     parsePolymasUrl,
     queryScriptSteps,
     queryTrainingTaskConfiguration,
@@ -12,6 +13,7 @@ import {
 } from "@/lib/training-injector/api";
 import { LLMSettings } from "@/lib/training-injector/llm-extractor";
 import { PolymasCredentials } from "@/lib/training-injector/types";
+import { canUseServerLlmFallback } from "@/lib/server-llm-fallback";
 
 export const runtime = "nodejs";
 
@@ -82,6 +84,7 @@ export async function POST(request: NextRequest) {
         let finalTrainTaskId = trainTaskId;
         let finalCourseId = courseId || "";
         let finalLibraryFolderId = libraryFolderId || "";
+        const allowServerFallback = await canUseServerLlmFallback(request);
 
         if (trainTaskId.includes("http") || trainTaskId.includes("?")) {
             const parsed = parsePolymasUrl(trainTaskId);
@@ -122,18 +125,32 @@ export async function POST(request: NextRequest) {
                 (updateFullConfiguration ? requestedDesc || currentDesc : currentDesc || requestedDesc) ||
                 "由系统自动更新封面图";
 
-            const coverSource = await generateCourseCoverImageSource(
-                {
-                    trainName: finalName,
-                    trainDescription: finalDesc,
-                    coverStylePrompt: String(coverStylePrompt || "").trim() || undefined,
-                    arkApiKey: llmSettings?.apiKey,
-                    llmApiUrl: llmSettings?.apiUrl,
-                    imageModel: String(imageModel || "").trim() || undefined,
-                    imageProviderPriority,
-                },
-                credentials
-            );
+            let coverSource: { fileUrl: string; fileId?: string } | null = null;
+            try {
+                coverSource = await generateCourseCoverImageSource(
+                    {
+                        trainName: finalName,
+                        trainDescription: finalDesc,
+                        coverStylePrompt: String(coverStylePrompt || "").trim() || undefined,
+                        arkApiKey: llmSettings?.apiKey,
+                        llmApiUrl: llmSettings?.apiUrl,
+                        imageModel: String(imageModel || "").trim() || undefined,
+                        imageProviderPriority,
+                        throwOnError: true,
+                        allowServerFallback,
+                    },
+                    credentials
+                );
+            } catch (error) {
+                return NextResponse.json(
+                    {
+                        success: false,
+                        error: error instanceof Error ? error.message : "封面图生成失败",
+                        retryable: !(error instanceof ImageAuthError),
+                    },
+                    { status: 500 }
+                );
+            }
 
             if (!coverSource?.fileUrl) {
                 return NextResponse.json(
@@ -236,20 +253,34 @@ export async function POST(request: NextRequest) {
             const stageName = stepDetail.stepName || "未命名阶段";
             const description = String(stepDetail.description || "").trim() || String(stageDescription || "").trim();
 
-            const bgImage = await generateBackgroundImage(
-                {
-                    trainName: String(trainTaskName || "").trim() || "训练任务",
-                    trainDescription: String(trainDescription || "").trim() || "",
-                    stageName,
-                    stageDescription: description,
-                    backgroundStylePrompt: String(backgroundStylePrompt || "").trim() || undefined,
-                    arkApiKey: llmSettings?.apiKey,
-                    llmApiUrl: llmSettings?.apiUrl,
-                    imageModel: String(imageModel || "").trim() || undefined,
-                    imageProviderPriority,
-                },
-                credentials
-            );
+            let bgImage: { fileUrl: string; fileId?: string } | null = null;
+            try {
+                bgImage = await generateBackgroundImage(
+                    {
+                        trainName: String(trainTaskName || "").trim() || "训练任务",
+                        trainDescription: String(trainDescription || "").trim() || "",
+                        stageName,
+                        stageDescription: description,
+                        backgroundStylePrompt: String(backgroundStylePrompt || "").trim() || undefined,
+                        arkApiKey: llmSettings?.apiKey,
+                        llmApiUrl: llmSettings?.apiUrl,
+                        imageModel: String(imageModel || "").trim() || undefined,
+                        imageProviderPriority,
+                        throwOnError: true,
+                        allowServerFallback,
+                    },
+                    credentials
+                );
+            } catch (error) {
+                return NextResponse.json(
+                    {
+                        success: false,
+                        error: error instanceof Error ? error.message : "阶段背景图生成失败",
+                        retryable: !(error instanceof ImageAuthError),
+                    },
+                    { status: 500 }
+                );
+            }
 
             if (!bgImage) {
                 return NextResponse.json(
@@ -341,18 +372,29 @@ export async function POST(request: NextRequest) {
 
                         let coverUpdated = false;
                         sendSse(controller, { type: "progress", current, total, message: "正在生成课程封面图..." });
-                        const coverSource = await generateCourseCoverImageSource(
-                            {
-                                trainName: finalName,
-                                trainDescription: finalDesc,
-                                coverStylePrompt: String(coverStylePrompt || "").trim() || undefined,
-                                arkApiKey: llmSettings?.apiKey,
-                                llmApiUrl: llmSettings?.apiUrl,
-                                imageModel: String(imageModel || "").trim() || undefined,
-                                imageProviderPriority,
-                            },
-                            credentials
-                        );
+                        let coverSource: { fileUrl: string; fileId?: string } | null = null;
+                        try {
+                            coverSource = await generateCourseCoverImageSource(
+                                {
+                                    trainName: finalName,
+                                    trainDescription: finalDesc,
+                                    coverStylePrompt: String(coverStylePrompt || "").trim() || undefined,
+                                    arkApiKey: llmSettings?.apiKey,
+                                    llmApiUrl: llmSettings?.apiUrl,
+                                    imageModel: String(imageModel || "").trim() || undefined,
+                                    imageProviderPriority,
+                                    throwOnError: true,
+                                    allowServerFallback,
+                                },
+                                credentials
+                            );
+                        } catch (error) {
+                            if (error instanceof ImageAuthError) {
+                                sendSse(controller, { type: "error", message: error.message, retryable: false });
+                                controller.close();
+                                return;
+                            }
+                        }
 
                         if (coverSource?.fileUrl) {
                             const uploaded = coverSource.fileId
@@ -393,20 +435,31 @@ export async function POST(request: NextRequest) {
                                 message: `正在生成阶段背景图：${stageName}...`,
                             });
 
-                            const bgImage = await generateBackgroundImage(
-                                {
-                                    trainName: finalName,
-                                    trainDescription: finalDesc,
-                                    stageName,
-                                    stageDescription: description,
-                                    backgroundStylePrompt: String(backgroundStylePrompt || "").trim() || undefined,
-                                    arkApiKey: llmSettings?.apiKey,
-                                    llmApiUrl: llmSettings?.apiUrl,
-                                    imageModel: String(imageModel || "").trim() || undefined,
-                                    imageProviderPriority,
-                                },
-                                credentials
-                            );
+                            let bgImage: { fileUrl: string; fileId?: string } | null = null;
+                            try {
+                                bgImage = await generateBackgroundImage(
+                                    {
+                                        trainName: finalName,
+                                        trainDescription: finalDesc,
+                                        stageName,
+                                        stageDescription: description,
+                                        backgroundStylePrompt: String(backgroundStylePrompt || "").trim() || undefined,
+                                        arkApiKey: llmSettings?.apiKey,
+                                        llmApiUrl: llmSettings?.apiUrl,
+                                        imageModel: String(imageModel || "").trim() || undefined,
+                                        imageProviderPriority,
+                                        throwOnError: true,
+                                        allowServerFallback,
+                                    },
+                                    credentials
+                                );
+                            } catch (error) {
+                                if (error instanceof ImageAuthError) {
+                                    sendSse(controller, { type: "error", message: error.message, retryable: false });
+                                    controller.close();
+                                    return;
+                                }
+                            }
 
                             let ok = false;
                             if (bgImage) {

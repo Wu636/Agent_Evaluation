@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { resolveLlmApiKey } from "@/lib/server-llm-fallback";
 import { MODEL_NAME_MAPPING } from "@/lib/config";
 import { callLLM } from "@/lib/llm/utils";
 import { jsonrepair } from "jsonrepair";
@@ -59,7 +60,7 @@ export async function POST(request: NextRequest) {
       ? Math.max(2, Math.min(12, requestedRounds))
       : null;
     const apiConfig: ApiConfig & { model: string } = {
-      apiKey: String(body.apiKey || process.env.LLM_API_KEY || ""),
+      apiKey: String(await resolveLlmApiKey(body.apiKey, request)),
       baseUrl: String(body.apiUrl || process.env.LLM_BASE_URL || "https://llm-service.polymas.com/api/openai/v1/chat/completions"),
       model: MODEL_NAME_MAPPING[String(body.model || "")] || String(body.model || process.env.LLM_MODEL || "deepseek-v4.1-flash-1017"),
     };

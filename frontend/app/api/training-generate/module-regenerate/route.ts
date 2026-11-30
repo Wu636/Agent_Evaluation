@@ -1,5 +1,6 @@
 import { parseTrainingType, withOralTrainingContext, type TrainingType } from "@/lib/oral-training/config";
 import { NextRequest, NextResponse } from "next/server";
+import { resolveLlmApiKey } from "@/lib/server-llm-fallback";
 import WordExtractor from "word-extractor";
 import { MODEL_NAME_MAPPING } from "@/lib/config";
 import { convertDocxToText } from "@/lib/converters/docx-converter";
@@ -113,7 +114,7 @@ export async function POST(request: NextRequest) {
         }
 
         const apiConfig: ApiConfig & { model: string } = {
-            apiKey: apiKey || process.env.LLM_API_KEY || "",
+            apiKey: await resolveLlmApiKey(apiKey, request),
             baseUrl: apiUrl || process.env.LLM_BASE_URL || "",
             model: MODEL_NAME_MAPPING[model || ""] || model || process.env.LLM_MODEL || "deepseek-v4.1-flash-1017",
         };

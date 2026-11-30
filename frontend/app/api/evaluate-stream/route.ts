@@ -4,6 +4,7 @@
  */
 
 import { NextRequest } from "next/server";
+import { resolveLlmApiKey } from "@/lib/server-llm-fallback";
 import { parseTxtDialogue } from "@/lib/txt-converter";
 import { convertDocxToMarkdown } from "@/lib/converters/docx-converter";
 import { DIMENSIONS, MODEL_NAME_MAPPING } from "@/lib/config";
@@ -94,7 +95,7 @@ export async function POST(request: NextRequest) {
 
                 // 构建配置
                 const apiConfig: ApiConfig & { model: string } = {
-                    apiKey: apiKey || process.env.LLM_API_KEY || "",
+                    apiKey: await resolveLlmApiKey(apiKey, request),
                     baseUrl: apiUrl || process.env.LLM_BASE_URL || "",
                     model: MODEL_NAME_MAPPING[model || ""] || model || process.env.LLM_MODEL || "deepseek-v4.1-flash-1017",
                 };

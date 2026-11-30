@@ -4,7 +4,6 @@ import { useState, useRef, useEffect } from 'react';
 import { User, LogOut, ChevronDown, Settings, Bookmark } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from './AuthProvider';
-import { NotificationBell } from './NotificationBell';
 import { ProfileSettingsModal } from './ProfileSettingsModal';
 
 interface UserMenuProps {
@@ -17,19 +16,38 @@ export function UserMenu({ onLoginClick }: UserMenuProps) {
     const [showProfileSettings, setShowProfileSettings] = useState(false);
     const [profileName, setProfileName] = useState<string | null>(null);
     const menuRef = useRef<HTMLDivElement>(null);
+    const fetchedProfileUserIdRef = useRef<string | null>(null);
 
-    // Fetch profile name from database
+    // 会话级缓存，避免每次页面加载都请求 /api/profile
     useEffect(() => {
-        if (user && !isGuest) {
-            fetch('/api/profile')
-                .then(res => res.json())
-                .then(data => {
-                    if (data.profile?.name) {
-                        setProfileName(data.profile.name);
-                    }
-                })
-                .catch(err => console.error('Failed to load profile name:', err));
+        if (!user || isGuest) return;
+        if (fetchedProfileUserIdRef.current === user.id) return;
+        fetchedProfileUserIdRef.current = user.id;
+
+        const cacheKey = `profile-name:${user.id}`;
+        try {
+            const cached = sessionStorage.getItem(cacheKey);
+            if (cached) {
+                setProfileName(cached);
+                return;
+            }
+        } catch {
+            // sessionStorage 不可用时直接走请求
         }
+
+        fetch('/api/profile')
+            .then(res => res.json())
+            .then(data => {
+                if (data.profile?.name) {
+                    setProfileName(data.profile.name);
+                    try {
+                        sessionStorage.setItem(cacheKey, data.profile.name);
+                    } catch {
+                        // ignore
+                    }
+                }
+            })
+            .catch(err => console.error('Failed to load profile name:', err));
     }, [user, isGuest]);
 
     // 点击外部关闭菜单
@@ -52,7 +70,6 @@ export function UserMenu({ onLoginClick }: UserMenuProps) {
     if (!user || isGuest) {
         return (
             <div className="flex items-center gap-4">
-                {isGuest && <NotificationBell />}
                 <button
                     onClick={onLoginClick}
                     className={`flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg transition-colors ${isGuest
@@ -72,7 +89,6 @@ export function UserMenu({ onLoginClick }: UserMenuProps) {
 
     return (
         <div className="flex items-center gap-4">
-            <NotificationBell />
             <div className="relative" ref={menuRef}>
                 <button
                     onClick={() => setIsOpen(!isOpen)}

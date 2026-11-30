@@ -34,6 +34,7 @@ import {
     listOwnerVoiceTrainings,
 } from "@/lib/training-injector/api";
 import { InjectProgressEvent, ParsedFlowConfig, PolymasCredentials, PolymasScriptStep } from "@/lib/training-injector/types";
+import { canUseServerLlmFallback } from "@/lib/server-llm-fallback";
 import { planStepLayout } from "@/lib/training-injector/layout";
 import { resolveScriptFlowPlan } from "@/lib/training-injector/flow-plan";
 import {
@@ -324,6 +325,7 @@ export async function POST(request: NextRequest) {
                 let finalTrainTaskId = trainTaskId;
                 let finalCourseId = courseId || "";
                 let finalLibraryFolderId = libraryFolderId || "";
+                const allowServerFallback = await canUseServerLlmFallback(request);
                 if (trainTaskId.includes("http") || trainTaskId.includes("?") || trainTaskId.length > 50) {
                     const parsed = parsePolymasUrl(trainTaskId);
                     if (parsed?.trainTaskId) {
@@ -507,7 +509,7 @@ export async function POST(request: NextRequest) {
                     if (shouldProcessCoverImage && imageStrategy !== "preserve" && !preservedImages.cover && finalCourseId && taskConfig?.trainTaskName) {
                         const input = { ...baseImageInput, coverStylePrompt: (coverStylePrompt || "").trim() || undefined };
                         imageJobs.push({ id: "cover", fingerprint: input, generate: async () => {
-                            const source = await generateCourseCoverImageSource({ ...input, arkApiKey: llmSettings?.apiKey }, credentials);
+                            const source = await generateCourseCoverImageSource({ ...input, arkApiKey: llmSettings?.apiKey, allowServerFallback }, credentials);
                             if (!source?.fileUrl) return null;
                             return source.fileId ? { fileId: source.fileId, fileUrl: source.fileUrl } : uploadCoverImageFromUrl(source.fileUrl, credentials);
                         } });
@@ -518,7 +520,7 @@ export async function POST(request: NextRequest) {
                         const id = `background:${index + 1}`;
                         backgroundJobIds.set(step, id);
                         const input = { ...baseImageInput, stageName: step.stepName, stageDescription: step.description || "", backgroundStylePrompt: (backgroundStylePrompt || "").trim() || undefined };
-                        imageJobs.push({ id, fingerprint: input, generate: () => generateBackgroundImage({ ...input, arkApiKey: llmSettings?.apiKey }, credentials) });
+                        imageJobs.push({ id, fingerprint: input, generate: () => generateBackgroundImage({ ...input, arkApiKey: llmSettings?.apiKey, allowServerFallback }, credentials) });
                     });
                     if (imagePrepareIds?.some((id: string) => !imageJobs.some(job => job.id === id))) throw new Error("Unknown imagePrepareIds");
                     if (body.imageRefreshIds !== undefined && (!Array.isArray(body.imageRefreshIds) || body.imageRefreshIds.some((id: unknown) => typeof id !== "string"))) throw new Error("Invalid imageRefreshIds");
@@ -1026,6 +1028,7 @@ export async function POST(request: NextRequest) {
                                                 imageModel: imageModel || undefined,
                                                 imageProviderPriority,
                                                 userNid: credentials.userNid,
+                                                allowServerFallback,
                                             },
                                             credentials
                                         );

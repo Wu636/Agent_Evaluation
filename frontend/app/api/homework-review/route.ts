@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { resolveLlmApiKey } from "@/lib/server-llm-fallback";
 import { spawn } from "child_process";
 import { promises as fs } from "fs";
 import path from "path";
@@ -207,7 +208,7 @@ export async function POST(request: NextRequest) {
         const authorization = (formData.get("authorization") as string || "").trim();
         const cookie = (formData.get("cookie") as string || "").trim();
         const instanceNid = (formData.get("instance_nid") as string || "").trim();
-        const llmApiKey = (formData.get("llm_api_key") as string || "").trim() || (process.env.LLM_API_KEY || "").trim();
+        const llmApiKey = await resolveLlmApiKey((formData.get("llm_api_key") as string) || "", request);
         const llmApiUrl = (formData.get("llm_api_url") as string || "").trim() || (process.env.LLM_BASE_URL || "").trim();
         const llmModel = (formData.get("llm_model") as string || "").trim() || (process.env.LLM_MODEL || "").trim();
 

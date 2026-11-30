@@ -5,6 +5,7 @@ import { parseTrainingType, withOralTrainingContext, type TrainingType } from "@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { resolveLlmApiKey } from "@/lib/server-llm-fallback";
 import { MODEL_NAME_MAPPING } from "@/lib/config";
 import { ApiConfig } from "@/lib/llm/types";
 import { planTrainingScriptModules, validateTrainingScriptPlan } from "@/lib/training-generator/generator";
@@ -105,7 +106,7 @@ export async function POST(request: NextRequest) {
         teacherDocContent = withOralTrainingContext(teacherDocContent, trainingType);
 
         const apiConfig: ApiConfig & { model: string } = {
-            apiKey: apiKey || process.env.LLM_API_KEY || "",
+            apiKey: await resolveLlmApiKey(apiKey, request),
             baseUrl: apiUrl || process.env.LLM_BASE_URL || "",
             model: MODEL_NAME_MAPPING[model || ""] || model || process.env.LLM_MODEL || "deepseek-v4.1-flash-1017",
         };

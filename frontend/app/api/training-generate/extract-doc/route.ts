@@ -4,6 +4,7 @@
  */
 
 import { NextRequest } from "next/server";
+import { resolveLlmApiKey } from "@/lib/server-llm-fallback";
 import { MODEL_NAME_MAPPING } from "@/lib/config";
 import { ApiConfig } from "@/lib/llm/types";
 import { convertDocxToText } from "@/lib/converters/docx-converter";
@@ -144,7 +145,7 @@ export async function POST(request: NextRequest) {
                 }
 
                 const apiConfig: ApiConfig & { model: string } = {
-                    apiKey: doc.apiKey || process.env.LLM_API_KEY || "",
+                    apiKey: await resolveLlmApiKey(doc.apiKey, request),
                     baseUrl: doc.apiUrl || process.env.LLM_BASE_URL || "",
                     model: MODEL_NAME_MAPPING[doc.model] || doc.model || process.env.LLM_MODEL || "deepseek-v4.1-flash-1017",
                 };

@@ -9,6 +9,7 @@
  */
 
 import { NextRequest } from "next/server";
+import { resolveLlmApiKey } from "@/lib/server-llm-fallback";
 import { MODEL_NAME_MAPPING } from "@/lib/config";
 import { buildTemperatureCompatiblePayload } from "@/lib/llm/utils";
 import {
@@ -338,7 +339,7 @@ export async function POST(request: NextRequest) {
 
                 const taskName = String(configuration?.trainTaskName || "").trim();
 
-                const apiKey = String(body.apiKey || process.env.LLM_API_KEY || "").trim();
+                const apiKey = (await resolveLlmApiKey(body.apiKey, request)).trim();
                 const baseUrl = String(body.apiUrl || process.env.LLM_BASE_URL || "").trim();
                 const rawModel = String(body.model || process.env.LLM_MODEL || "deepseek-v4.1-flash-1017").trim();
                 const model = MODEL_NAME_MAPPING[rawModel] || rawModel;

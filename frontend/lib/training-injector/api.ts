@@ -77,9 +77,9 @@ const CLOUDAPI_PROBE_PAYLOAD = {
     stageDescription: "生成一张专业、简洁、16:9 横版教学场景背景图，无任何文字和英文单词",
 };
 
-const IMAGE_GENERATE_TIMEOUT_MS = 25000;
+const IMAGE_GENERATE_TIMEOUT_MS = 90000;
 const OPENAI_COMPAT_IMAGE_TIMEOUT_MS = 120000;
-const COVER_GENERATE_TIMEOUT_MS = 60000;
+const COVER_GENERATE_TIMEOUT_MS = 90000;
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 90000;
 const IMAGE_UPLOAD_TIMEOUT_MS = 60000;
 
@@ -747,18 +747,20 @@ function isPolymasImageEndpoint(endpoint: string): boolean {
     }
 }
 
-function buildImageApiKeysForEndpoint(endpoint: string, options?: { apiKey?: string; secondaryApiKey?: string; preferredEndpoint?: string }): string[] {
+function buildImageApiKeysForEndpoint(endpoint: string, options?: { apiKey?: string; secondaryApiKey?: string; preferredEndpoint?: string; allowServerFallback?: boolean }): string[] {
     const normalizedEndpoint = normalizeEndpoint(endpoint);
-    const normalizedPreferredEndpoint = normalizeEndpoint(options?.preferredEndpoint);
     const userApiKey = normalizeApiKey(options?.apiKey);
-    const polymasFallbackApiKey = normalizeApiKey(options?.secondaryApiKey || POLYMAS_IMAGE_FALLBACK_API_KEY);
-    const envArkApiKey = normalizeApiKey(process.env.ARK_API_KEY);
+    // 服务端兜底 key 只发给公司邮箱登录用户（由路由层判定后传入），其余用户只能用自带 key。
+    const allowServerFallback = options?.allowServerFallback === true;
+    const polymasFallbackApiKey = allowServerFallback
+        ? normalizeApiKey(options?.secondaryApiKey || POLYMAS_IMAGE_FALLBACK_API_KEY)
+        : "";
+    const envArkApiKey = allowServerFallback ? normalizeApiKey(process.env.ARK_API_KEY) : "";
 
     if (isArkImageEndpoint(normalizedEndpoint)) {
-        return [
-            normalizedEndpoint === normalizedPreferredEndpoint ? userApiKey : "",
-            envArkApiKey,
-        ].filter(Boolean).filter((key, index, arr) => arr.indexOf(key) === index);
+        // 网关 key 与方舟 key 是同一个 sk key，用户自带 key 也要打到方舟端点。
+        return [userApiKey, envArkApiKey]
+            .filter(Boolean).filter((key, index, arr) => arr.indexOf(key) === index);
     }
 
     if (isPolymasImageEndpoint(normalizedEndpoint)) {
@@ -884,9 +886,17 @@ function extractImageErrorDetail(value: unknown, depth = 0): string {
     return "";
 }
 
+/** 生图鉴权失败（401/403），重试无意义 */
+export class ImageAuthError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = "ImageAuthError";
+    }
+}
+
 async function generateImageViaArk(
     prompt: string,
-    options?: { apiKey?: string; secondaryApiKey?: string; endpoint?: string; cookie?: string; imageModel?: string; timeoutMs?: number; imageSize?: string; watermark?: boolean; throwOnError?: boolean; landscape?: boolean }
+    options?: { apiKey?: string; secondaryApiKey?: string; endpoint?: string; cookie?: string; imageModel?: string; timeoutMs?: number; imageSize?: string; watermark?: boolean; throwOnError?: boolean; landscape?: boolean; allowServerFallback?: boolean }
 ): Promise<{ fileUrl: string } | null> {
     const requestTimeoutMs = Number(options?.timeoutMs) > 0
         ? Number(options?.timeoutMs)
@@ -910,6 +920,7 @@ async function generateImageViaArk(
             apiKey: options?.apiKey,
             secondaryApiKey: options?.secondaryApiKey,
             preferredEndpoint,
+            allowServerFallback: options?.allowServerFallback,
         });
         let endpointTimedOut = false;
 
@@ -1020,8 +1031,12 @@ async function generateImageViaArk(
         return generateImageViaArk(prompt, { ...options, imageModel: fallbackModel });
     }
 
+    const uniqueFailures = [...new Set(failures)];
+    // 没有任何可用 key（无失败明细）与纯 401/403 一样重试无意义
+    const authOnly = uniqueFailures.every((detail) => / HTTP (401|403)\b/.test(detail));
     if (options?.throwOnError) {
-        throw new Error(`图片模型 ${selectedModel} 生成失败：${[...new Set(failures)].join("；") || "未配置可用的生图 API Key"}`);
+        const message = `图片模型 ${selectedModel} 生成失败：${uniqueFailures.join("；") || "未配置可用的生图 API Key"}`;
+        throw authOnly ? new ImageAuthError(message) : new Error(message);
     }
     return null;
 }
@@ -1078,6 +1093,7 @@ export async function generateBackgroundImage(
         imageModel?: string;
         imageProviderPriority?: string | ImageProvider[];
         throwOnError?: boolean;
+        allowServerFallback?: boolean;
     },
     credentials: PolymasCredentials
 ): Promise<BgImageResult | null> {
@@ -1086,6 +1102,7 @@ export async function generateBackgroundImage(
     const providerPriority = resolveImageProviderPriority(params.imageProviderPriority);
 
     const failures: string[] = [];
+    let sawNonAuthFailure = false;
     for (const provider of providerPriority) {
         try {
             if (provider === "cloudapi") {
@@ -1116,18 +1133,24 @@ export async function generateBackgroundImage(
                             return { fileId: data.fileId, fileUrl: data.ossUrl };
                         }
                         console.log("[bg-image] cloudapi 成功但返回格式不可用:", JSON.stringify(data).substring(0, 300));
+                        failures.push("cloudapi 返回格式不可用");
+                        sawNonAuthFailure = true;
                     } else {
                         console.error("[bg-image] cloudapi 返回非成功:", JSON.stringify(result).substring(0, 300));
+                        failures.push(`cloudapi 返回非成功（HTTP ${res.status}）`);
+                        sawNonAuthFailure = true;
                     }
                 } else {
                     console.error("[bg-image] cloudapi 请求失败:", res.status, res.statusText);
+                    failures.push(`cloudapi 请求失败（HTTP ${res.status}）`);
+                    sawNonAuthFailure = true;
                 }
                 continue;
             }
 
             const preferredGenerated = await generateImageViaArk(preferredPrompt, {
                 apiKey: params.arkApiKey,
-                secondaryApiKey: POLYMAS_IMAGE_FALLBACK_API_KEY,
+                allowServerFallback: params.allowServerFallback,
                 endpoint: deriveImageEndpointFromLlmApiUrl(params.llmApiUrl),
                 cookie: credentials.cookie,
                 imageModel: params.imageModel,
@@ -1146,10 +1169,18 @@ export async function generateBackgroundImage(
             }
         } catch (err) {
             console.error(`[bg-image] ${provider} 请求异常，继续下一个提供方:`, err);
-            failures.push(isAbortError(err) ? `${provider} 生图请求超时` : err instanceof Error ? err.message : `${provider} 生图请求异常`);
+            if (err instanceof ImageAuthError) {
+                failures.push(err.message);
+            } else {
+                sawNonAuthFailure = true;
+                failures.push(isAbortError(err) ? `${provider} 生图请求超时` : err instanceof Error ? err.message : `${provider} 生图请求异常`);
+            }
         }
     }
-    if (params.throwOnError) throw new Error(failures.join("；") || "新背景生成失败，图片服务没有返回可用素材。");
+    if (params.throwOnError) {
+        const message = failures.join("；") || "新背景生成失败，图片服务没有返回可用素材。";
+        throw sawNonAuthFailure ? new Error(message) : new ImageAuthError(message);
+    }
     return null;
 }
 
@@ -1164,6 +1195,7 @@ export async function generateCourseCoverImageSource(
         imageModel?: string;
         imageProviderPriority?: string | ImageProvider[];
         throwOnError?: boolean;
+        allowServerFallback?: boolean;
     },
     credentials: PolymasCredentials
 ): Promise<{ fileUrl: string; fileId?: string } | null> {
@@ -1172,6 +1204,7 @@ export async function generateCourseCoverImageSource(
     const providerPriority = resolveImageProviderPriority(params.imageProviderPriority);
 
     const failures: string[] = [];
+    let sawNonAuthFailure = false;
     for (const provider of providerPriority) {
         try {
             if (provider === "cloudapi") {
@@ -1206,18 +1239,24 @@ export async function generateCourseCoverImageSource(
                             };
                         }
                         console.error("[course-cover] cloudapi 返回成功但无可用URL:", JSON.stringify(result.data).substring(0, 300));
+                        failures.push("cloudapi 返回成功但无可用URL");
+                        sawNonAuthFailure = true;
                     } else {
                         console.error("[course-cover] cloudapi 返回非成功:", JSON.stringify(result).substring(0, 300));
+                        failures.push(`cloudapi 返回非成功（HTTP ${res.status}）`);
+                        sawNonAuthFailure = true;
                     }
                 } else {
                     console.error("[course-cover] cloudapi 请求失败:", res.status, res.statusText);
+                    failures.push(`cloudapi 请求失败（HTTP ${res.status}）`);
+                    sawNonAuthFailure = true;
                 }
                 continue;
             }
 
             const preferredGenerated = await generateImageViaArk(preferredPrompt, {
                 apiKey: params.arkApiKey,
-                secondaryApiKey: POLYMAS_IMAGE_FALLBACK_API_KEY,
+                allowServerFallback: params.allowServerFallback,
                 endpoint: deriveImageEndpointFromLlmApiUrl(params.llmApiUrl),
                 cookie: credentials.cookie,
                 imageModel: params.imageModel,
@@ -1231,10 +1270,18 @@ export async function generateCourseCoverImageSource(
             }
         } catch (err) {
             console.error(`[course-cover] ${provider} 生成异常，继续下一个提供方:`, err);
-            failures.push(isAbortError(err) ? `${provider} 生图请求超时` : err instanceof Error ? err.message : `${provider} 生图请求异常`);
+            if (err instanceof ImageAuthError) {
+                failures.push(err.message);
+            } else {
+                sawNonAuthFailure = true;
+                failures.push(isAbortError(err) ? `${provider} 生图请求超时` : err instanceof Error ? err.message : `${provider} 生图请求异常`);
+            }
         }
     }
-    if (params.throwOnError) throw new Error(failures.join("；") || "新封面生成失败，图片服务没有返回可用素材。");
+    if (params.throwOnError) {
+        const message = failures.join("；") || "新封面生成失败，图片服务没有返回可用素材。";
+        throw sawNonAuthFailure ? new Error(message) : new ImageAuthError(message);
+    }
     return null;
 }
 
@@ -1380,6 +1427,7 @@ async function generateDigitalHumanAvatarImageSource(
         llmApiUrl?: string;
         imageModel?: string;
         imageProviderPriority?: string | ImageProvider[];
+        allowServerFallback?: boolean;
     },
     credentials: PolymasCredentials
 ): Promise<{ fileUrl: string; fileId?: string } | null> {
@@ -1387,7 +1435,7 @@ async function generateDigitalHumanAvatarImageSource(
 
     const generated = await generateImageViaArk(prompt, {
         apiKey: params.arkApiKey,
-        secondaryApiKey: POLYMAS_IMAGE_FALLBACK_API_KEY,
+        allowServerFallback: params.allowServerFallback,
         endpoint: deriveImageEndpointFromLlmApiUrl(params.llmApiUrl),
         cookie: credentials.cookie,
         imageModel: params.imageModel,
@@ -1594,6 +1642,7 @@ export async function generateAndSyncDigitalHumanAvatar(
         imageModel?: string;
         imageProviderPriority?: string | ImageProvider[];
         userNid?: string;
+        allowServerFallback?: boolean;
     },
     credentials: PolymasCredentials
 ): Promise<DigitalHumanAvatarResult | null> {
